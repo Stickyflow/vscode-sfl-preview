@@ -5,6 +5,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Shader programs added in stickyflow.js 0.25 to 0.28.5 can be used on a
+  `Shader`: the weather programs `rain`, `snow` and `wind`, and `heatGlow`,
+  `focusGrid`, `spectrumBands`, `signalSmear`, `prismSmear`, `typewriterLayers`
+  and `depthGlow`. `signalSmear` takes its new settings (`tears`, `glitch`,
+  `split`, `dotSize`, `scan` and more), and `prismSmear` takes `spectrumAngle`
+  and `spectrumY`.
+
+### Changed
+
+- The preview renders with stickyflow.js 0.28.5 (was 0.23.2). A line chart with
+  `categories` names them under its x axis, as a bar chart does. A shader that
+  reads what lies under it also sees the pictures there.
+
+### Fixed
+
+- An edit on the canvas that sets a property the block does not have yet, such
+  as `fill` on a shape whose look comes from a `Style` class, writes that block
+  with the property. Before, the change was lost without a message.
+- A stack of bars in a chart is rounded only at its two ends.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added
