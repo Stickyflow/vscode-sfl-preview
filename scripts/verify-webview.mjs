@@ -98,11 +98,11 @@ const webview = {
     return { toString() { return i >= 0 ? s.slice(i) : s; } };
   },
 };
-let html = getWebviewHtml(webview, { p: root, toString() { return root; } }, SFL);
+let html = getWebviewHtml(webview, { p: root, toString() { return root; } }, SFL, null, 7);
 const nonce = (html.match(/nonce-([A-Za-z0-9]+)/) || [])[1];
 html = html.replace(
   '</head>',
-  `<script nonce="${nonce}">window.acquireVsCodeApi=()=>({postMessage:m=>{(window.__posted=window.__posted||[]).push(m)},getState(){},setState(){}})</script></head>`,
+  `<script nonce="${nonce}">window.acquireVsCodeApi=()=>({postMessage:m=>{(window.__posted=window.__posted||[]).push(m);if(m&&m.type==='sfl/edit'){setTimeout(()=>window.postMessage({type:'sfl/applied',seq:m.seq,ok:true,version:m.baseVersion+1},'*'),0)}},getState(){},setState(){}})</script></head>`,
 );
 
 // --- serve media + html -----------------------------------------------------

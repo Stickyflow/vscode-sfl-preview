@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Text typed in the editor is no longer reverted when a canvas edit (a move,
+  a resize or a link reroute) lands at the same moment. A canvas edit built on
+  an older version of the text is dropped, and the canvas shows the current
+  text.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added

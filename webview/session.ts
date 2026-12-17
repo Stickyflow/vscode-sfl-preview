@@ -20,8 +20,12 @@ export interface DocumentSession {
   readonly source: string;
   /** Applies a canvas edit. No-op when `next` is unchanged. */
   commit(next: string): void;
-  /** Applies an edit from the host (text editor or the file on disk). */
-  receive(next: string, likelyExternalRewrite: boolean): void;
+  /** Applies an update from the host (text editor or the file on disk) at
+   *  document `version`. An update that is not newer than the text this
+   *  session already built on is ignored. */
+  receive(next: string, version: number, likelyExternalRewrite: boolean): void;
+  /** The host's answer to a canvas edit sent with `seq`. */
+  acknowledge(answer: { seq: number; ok: boolean; version?: number }): void;
   /** Canvas objects of the current text, or [] when it doesn't parse. */
   objects(): CanvasObject[];
   objectById(id: string): CanvasObject | undefined;
@@ -43,8 +47,30 @@ export interface PreviewContext {
   doc: DocumentSession;
 }
 
-export function createDocumentSession(viewer: Viewer, core: CoreApi, host: HostPort, initial: string): DocumentSession {
+export function createDocumentSession(
+  viewer: Viewer,
+  core: CoreApi,
+  host: HostPort,
+  initial: string,
+  initialVersion: number,
+): DocumentSession {
   let source = initial;
+  // Canvas edits go to the host one at a time, each built on the document
+  // version the text was last known at. `base` is that version (null while it
+  // is unknown), `outstanding` the seq of the edit waiting for its answer, and
+  // `queued` the newest text waiting to go out behind it.
+  let base: number | null = initialVersion;
+  let outstanding: number | null = null;
+  let queued: string | null = null;
+  let seq = 0;
+  const send = (next: string) => {
+    if (base === null || outstanding !== null) {
+      queued = next;
+      return;
+    }
+    outstanding = ++seq;
+    host.edit(next, base, outstanding);
+  };
   // Text on screen in place of `source` (see showTransient), or null.
   let transient: string | null = null;
   const listeners: Array<(source: string) => void> = [];
@@ -67,12 +93,19 @@ export function createDocumentSession(viewer: Viewer, core: CoreApi, host: HostP
     commit(next) {
       if (next === source && transient === null) return;
       transient = null;
-      if (next !== source) host.edit(next);
+      if (next !== source) send(next);
       source = next;
       viewer.update({ source });
       changed();
     },
-    receive(next, likelyExternalRewrite) {
+    receive(next, version, likelyExternalRewrite) {
+      if (base !== null && version <= base) return;
+      // The update is newer than anything this session built on, so an edit
+      // still waiting for its answer (built on older text) is superseded, and
+      // so is a queued one.
+      base = version;
+      outstanding = null;
+      queued = null;
       const shown = transient;
       transient = null;
       if (next === shown) {
@@ -93,6 +126,25 @@ export function createDocumentSession(viewer: Viewer, core: CoreApi, host: HostP
       // their own drag/resize/create happen and doesn't need it flashed back.
       viewer.update({ source, highlightChanges: likelyExternalRewrite ? { color: EXTERNAL_REWRITE_COLOR } : true });
       changed();
+    },
+    acknowledge(answer) {
+      if (answer.seq !== outstanding) return;
+      outstanding = null;
+      if (answer.ok && answer.version !== undefined) {
+        if (base === null || answer.version > base) base = answer.version;
+      } else if (answer.ok) {
+        // Applied, but the text moved on meanwhile: wait for the next update.
+        base = null;
+      } else {
+        // Refused: the queued text was built on the refused edit, drop it. The
+        // host sends the current text right after a refusal.
+        queued = null;
+      }
+      if (queued !== null && base !== null) {
+        const next = queued;
+        queued = null;
+        send(next);
+      }
     },
     showTransient(next) {
       const target = next === source ? null : next;
