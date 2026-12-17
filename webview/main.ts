@@ -20,6 +20,8 @@ import type { CoreApi, DiagramHost, InteractionApi, Viewer, ViewerApi } from './
 export interface PreviewOptions {
   el: HTMLElement;
   initialSource: string;
+  /** The document version `initialSource` was read at. */
+  initialVersion: number;
   viewer: ViewerApi;
   interaction: InteractionApi;
   core: CoreApi;
@@ -46,6 +48,7 @@ const STAGE_STYLE = `
 export function startPreview({
   el,
   initialSource,
+  initialVersion,
   viewer: viewerApi,
   interaction,
   core,
@@ -56,6 +59,8 @@ export function startPreview({
   const host = createHostPort(vscodeApi);
   // The text before a viewer exists; afterwards the document session owns it.
   let source = initialSource;
+  // The document version `source` was read at (see sfl/update).
+  let version = initialVersion;
   const currentSource = () => preview?.doc.source ?? source;
   const repaint = (text: string) => paintCanvas(canvasColor(core, text));
   repaint(source);
@@ -118,14 +123,17 @@ export function startPreview({
     const message = asHostMessage(event.data);
     if (!message) return;
     if (message.type === 'sfl/update') {
+      version = message.version;
       if (preview) {
-        preview.doc.receive(message.source, !!message.likelyExternalRewrite);
+        preview.doc.receive(message.source, message.version, !!message.likelyExternalRewrite);
       } else if (message.source !== source) {
         source = message.source;
         repaint(source);
         const viewer = mount(source);
         if (viewer) preview = attach(viewer);
       }
+    } else if (message.type === 'sfl/applied') {
+      preview?.doc.acknowledge(message);
     } else if (message.type === 'sfl/transient') {
       preview?.doc.showTransient(message.source);
     } else if (message.type === 'sfl/select') {
@@ -134,7 +142,7 @@ export function startPreview({
   });
 
   function attach(viewer: Viewer) {
-    const doc = createDocumentSession(viewer, core, host, source);
+    const doc = createDocumentSession(viewer, core, host, source, version);
     const ctx: PreviewContext = { el: diagram, viewer, interaction, core, host, doc };
     doc.onChange(repaint);
 

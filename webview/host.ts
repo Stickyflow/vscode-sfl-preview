@@ -8,7 +8,9 @@
 export type ExportFormat = 'svg' | 'png' | 'md' | 'toon';
 
 export type WebviewToHostMessage =
-  | { type: 'sfl/edit'; source: string }
+  /** `baseVersion` is the document version the edited text was built from;
+   *  `seq` is echoed back in the sfl/applied answer. */
+  | { type: 'sfl/edit'; source: string; baseVersion: number; seq: number }
   | { type: 'sfl/reveal'; id: string | null }
   | { type: 'sfl/warn'; message: string }
   | { type: 'sfl/export'; format: ExportFormat; data: string }
@@ -16,14 +18,17 @@ export type WebviewToHostMessage =
   | { type: 'sfl/sceneDiff'; added: string[]; removed: string[]; changed: string[] };
 
 export type HostToWebviewMessage =
-  | { type: 'sfl/update'; source: string; likelyExternalRewrite?: boolean }
+  | { type: 'sfl/update'; source: string; version: number; likelyExternalRewrite?: boolean }
+  /** The answer to a sfl/edit. `version` is the document version after the
+   *  edit, only when the document holds exactly the text the edit made. */
+  | { type: 'sfl/applied'; seq: number; ok: boolean; version?: number }
   /** Text to show without it being the document (a style template the picker
    *  has highlighted); `null` shows the document again. */
   | { type: 'sfl/transient'; source: string | null }
   | { type: 'sfl/select'; id: string | null };
 
 export interface HostPort {
-  edit(source: string): void;
+  edit(source: string, baseVersion: number, seq: number): void;
   reveal(id: string | null): void;
   warn(message: string): void;
   export(format: ExportFormat, data: string): void;
@@ -39,7 +44,7 @@ export interface VsCodeApi {
 export function createHostPort(api: VsCodeApi): HostPort {
   const post = (message: WebviewToHostMessage) => api.postMessage(message);
   return {
-    edit: (source) => post({ type: 'sfl/edit', source }),
+    edit: (source, baseVersion, seq) => post({ type: 'sfl/edit', source, baseVersion, seq }),
     reveal: (id) => post({ type: 'sfl/reveal', id }),
     warn: (message) => post({ type: 'sfl/warn', message }),
     export: (format, data) => post({ type: 'sfl/export', format, data }),
@@ -48,11 +53,21 @@ export function createHostPort(api: VsCodeApi): HostPort {
   };
 }
 
+function isVersion(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 /** Narrows an incoming `message` event payload to a known host message. */
 export function asHostMessage(data: unknown): HostToWebviewMessage | null {
   if (!data || typeof data !== 'object') return null;
-  const message = data as { type?: unknown; source?: unknown; id?: unknown };
-  if (message.type === 'sfl/update' && typeof message.source === 'string') return message as HostToWebviewMessage;
+  const message = data as { type?: unknown; source?: unknown; id?: unknown; version?: unknown; seq?: unknown; ok?: unknown };
+  if (message.type === 'sfl/update' && typeof message.source === 'string' && isVersion(message.version)) {
+    return message as HostToWebviewMessage;
+  }
+  if (message.type === 'sfl/applied' && isVersion(message.seq) && typeof message.ok === 'boolean') {
+    if (message.version !== undefined && !isVersion(message.version)) return null;
+    return { type: 'sfl/applied', seq: message.seq, ok: message.ok, version: message.version };
+  }
   if (message.type === 'sfl/transient') return { type: 'sfl/transient', source: typeof message.source === 'string' ? message.source : null };
   if (message.type === 'sfl/select') return { type: 'sfl/select', id: typeof message.id === 'string' && message.id ? message.id : null };
   return null;

@@ -4,7 +4,7 @@
 // existing panel, same as VS Code's built-in Markdown preview.
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { changedRange } from './changedRange';
+import { isVersionNumber, resolveCanvasEdit } from './canvasEdit';
 import { getWebviewHtml } from './getWebviewHtml';
 import { sflToMarkdown } from './markdownExport';
 import { findOwnerRange, findEnclosingOwnerId } from './sflOwnerBlocks';
@@ -47,7 +47,9 @@ export class SflPreviewPanel {
   }
 
   static updateIfOpen(document: vscode.TextDocument, likelyExternalRewrite = false): void {
-    SflPreviewPanel.panels.get(document.uri.toString())?.scheduleUpdate(document.getText(), likelyExternalRewrite);
+    SflPreviewPanel.panels
+      .get(document.uri.toString())
+      ?.scheduleUpdate(document.getText(), document.version, likelyExternalRewrite);
   }
 
   /** Shows `source` in the document's preview without editing the document,
@@ -74,6 +76,8 @@ export class SflPreviewPanel {
   // end on a small edit. Reset once the batch is actually sent.
   private pendingLikelyExternal = false;
   private disposed = false;
+  // Canvas edits are applied one at a time, in the order the webview sent them.
+  private editQueue: Promise<void> = Promise.resolve();
   // The last owner id either pushed to the webview (editor -> canvas) or
   // received from it (canvas -> editor). Selection sync is naturally
   // bidirectional and each direction's own action re-triggers the event the
@@ -94,10 +98,16 @@ export class SflPreviewPanel {
       extensionUri,
       document.getText(),
       documentFolder(document.uri),
+      document.version,
     );
     this.panel.webview.onDidReceiveMessage((message) => {
-      if (message?.type === 'sfl/edit' && typeof message.source === 'string') {
-        void applyEditToDocument(document.uri, message.source);
+      if (
+        message?.type === 'sfl/edit' &&
+        typeof message.source === 'string' &&
+        isVersionNumber(message.baseVersion) &&
+        isVersionNumber(message.seq)
+      ) {
+        this.queueCanvasEdit(document, message.source, message.baseVersion, message.seq);
       } else if (message?.type === 'sfl/reveal') {
         this.revealInEditor(typeof message.id === 'string' ? message.id : null);
       } else if (
@@ -129,14 +139,89 @@ export class SflPreviewPanel {
     });
   }
 
-  private scheduleUpdate(source: string, likelyExternalRewrite: boolean): void {
+  private scheduleUpdate(source: string, version: number, likelyExternalRewrite: boolean): void {
     clearTimeout(this.updateTimer);
     this.pendingLikelyExternal = this.pendingLikelyExternal || likelyExternalRewrite;
     this.updateTimer = setTimeout(() => {
       if (this.disposed) return;
-      void this.panel.webview.postMessage({ type: 'sfl/update', source, likelyExternalRewrite: this.pendingLikelyExternal });
+      void this.panel.webview.postMessage({
+        type: 'sfl/update',
+        source,
+        version,
+        likelyExternalRewrite: this.pendingLikelyExternal,
+      });
       this.pendingLikelyExternal = false;
     }, UPDATE_DEBOUNCE_MS);
+  }
+
+  private queueCanvasEdit(document: vscode.TextDocument, source: string, baseVersion: number, seq: number): void {
+    // A failure inside applyCanvasEdit is answered there; the catch keeps one
+    // failed edit from stopping the queue behind it.
+    this.editQueue = this.editQueue
+      .then(() => this.applyCanvasEdit(document, source, baseVersion, seq))
+      .catch(() => undefined);
+  }
+
+  // Writes an edit-mode change (drag-to-move/resize, text edit, link
+  // reconnect, delete, already turned into full new SFL text by the
+  // webview's `applyXChange` patchers) back into the real document as a
+  // standard WorkspaceEdit, so it lands on the normal undo stack like any
+  // other edit. Only the span between the first and the last changed
+  // character is replaced: a drag usually touches one `position:` line, and
+  // replacing the whole document would move the cursor and drop folding.
+  // An edit lands only if the text it was built from is still the document's
+  // text. Otherwise it is dropped, and the webview gets the current text at
+  // once, so the canvas shows what the document says. Every edit is answered
+  // with sfl/applied, so the webview never waits forever.
+  private async applyCanvasEdit(
+    document: vscode.TextDocument,
+    source: string,
+    baseVersion: number,
+    seq: number,
+  ): Promise<void> {
+    if (this.disposed) return;
+    try {
+      const outcome = resolveCanvasEdit(document.getText(), document.version, { source, baseVersion });
+      if (outcome.status === 'stale') {
+        this.refuseCanvasEdit(document, seq);
+        return;
+      }
+      if (outcome.status === 'unchanged') {
+        this.acknowledgeCanvasEdit(seq, true, document.version);
+        return;
+      }
+      const { change } = outcome;
+      const range = new vscode.Range(document.positionAt(change.start), document.positionAt(change.end));
+      const edit = new vscode.WorkspaceEdit();
+      edit.replace(document.uri, range, change.text);
+      if (!(await vscode.workspace.applyEdit(edit))) {
+        this.refuseCanvasEdit(document, seq);
+        return;
+      }
+      // The version is reported only while the text is still the one this edit
+      // made. If typing landed during the apply, the webview waits for the next
+      // sfl/update instead of taking a version it has no text for.
+      this.acknowledgeCanvasEdit(seq, true, document.getText() === source ? document.version : undefined);
+    } catch {
+      this.refuseCanvasEdit(document, seq);
+    }
+  }
+
+  private refuseCanvasEdit(document: vscode.TextDocument, seq: number): void {
+    if (!this.disposed) {
+      void this.panel.webview.postMessage({
+        type: 'sfl/update',
+        source: document.getText(),
+        version: document.version,
+        likelyExternalRewrite: false,
+      });
+    }
+    this.acknowledgeCanvasEdit(seq, false);
+  }
+
+  private acknowledgeCanvasEdit(seq: number, ok: boolean, version?: number): void {
+    if (this.disposed) return;
+    void this.panel.webview.postMessage({ type: 'sfl/applied', seq, ok, version });
   }
 
   // Not debounced like scheduleUpdate: the picker sends one per highlighted
@@ -199,23 +284,6 @@ function reportSceneDiff(added: number, removed: number, changed: number): void 
   if (added) parts.push(`${added} added`);
   if (removed) parts.push(`${removed} removed`);
   vscode.window.setStatusBarMessage(`SFL: ${parts.join(', ')}`, 3000);
-}
-
-// Writes an edit-mode change (drag-to-move/resize, text edit, link
-// reconnect, delete, already turned into full new SFL text by the
-// webview's `applyXChange` patchers) back into the real document as a
-// standard WorkspaceEdit, so it lands on the normal undo stack like any
-// other edit. Only the span between the first and the last changed
-// character is replaced: a drag usually touches one `position:` line, and
-// replacing the whole document would move the cursor and drop folding.
-async function applyEditToDocument(uri: vscode.Uri, newSource: string): Promise<void> {
-  const document = await vscode.workspace.openTextDocument(uri);
-  const change = changedRange(document.getText(), newSource);
-  if (!change) return;
-  const range = new vscode.Range(document.positionAt(change.start), document.positionAt(change.end));
-  const edit = new vscode.WorkspaceEdit();
-  edit.replace(uri, range, change.text);
-  await vscode.workspace.applyEdit(edit);
 }
 
 // Same folder as the .sfl document, same base name, new extension — e.g.

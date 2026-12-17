@@ -37,6 +37,7 @@ export function getWebviewHtml(
   extensionUri: vscode.Uri,
   initialSource: string,
   documentFolder: vscode.Uri | null,
+  initialVersion: number,
 ): string {
   const mediaRoot = vscode.Uri.joinPath(extensionUri, 'media', 'stickyflow');
   const viewerModuleUri = webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, 'viewer', 'index.js'));
@@ -150,6 +151,7 @@ export function getWebviewHtml(
     startPreview({
       el: document.getElementById('diagram'),
       initialSource: ${initialSourceJson},
+      initialVersion: ${initialVersion},
       viewer,
       interaction,
       core,
