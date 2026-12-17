@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-17
+
 ### Fixed
 
 - Text typed in the editor is no longer reverted when a canvas edit (a move,
